@@ -55,8 +55,21 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS diagnosis_medications_owner ON diagnosis_medications (diagnosis_id);
 
+  -- The MR number is generated from the id when the patient is registered (registerPatient in api.ts).
+  -- AUTOINCREMENT means an id, and so an MR number, is never handed out twice.
+  CREATE TABLE IF NOT EXISTS patients (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    mr_no       TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    phone       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+  );
+
+  -- Prescriptions keep their own copy of the patient's name, phone and MR number as issued.
   CREATE TABLE IF NOT EXISTS prescriptions (
     id              INTEGER PRIMARY KEY,
+    patient_id      INTEGER REFERENCES patients(id) ON DELETE SET NULL,
     patient_name    TEXT NOT NULL,
     patient_age     TEXT NOT NULL DEFAULT '',
     patient_gender  TEXT NOT NULL DEFAULT '',
@@ -92,11 +105,33 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS prescription_medications_owner ON prescription_medications (prescription_id);
   CREATE INDEX IF NOT EXISTS prescription_medications_medicine ON prescription_medications (medicine_id);
 
+  -- Photos and PDFs of paper prescriptions, kept in the database so that a backup includes them.
+  -- AUTOINCREMENT: an id is never reused, so a scan's file URL can be cached.
+  CREATE TABLE IF NOT EXISTS scanned_prescriptions (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id     INTEGER NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+    document_date  TEXT NOT NULL,
+    notes          TEXT NOT NULL DEFAULT '',
+    file_name      TEXT NOT NULL DEFAULT '',
+    mime_type      TEXT NOT NULL,
+    size           INTEGER NOT NULL,
+    content        BLOB NOT NULL,
+    created_at     TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+  );
+  CREATE INDEX IF NOT EXISTS scanned_prescriptions_patient ON scanned_prescriptions (patient_id);
+
   CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY,
     value  TEXT NOT NULL
   );
 `);
+
+// Databases created before patients were added. Their prescriptions are put into patient records on
+// startup (registerEarlierPatients in api.ts).
+if (!db.prepare(`SELECT 1 FROM pragma_table_info('prescriptions') WHERE name = 'patient_id'`).get()) {
+  db.exec(`ALTER TABLE prescriptions ADD COLUMN patient_id INTEGER REFERENCES patients(id) ON DELETE SET NULL`);
+}
+db.exec(`CREATE INDEX IF NOT EXISTS prescriptions_patient ON prescriptions (patient_id)`);
 
 const statements = new Map<string, StatementSync>();
 

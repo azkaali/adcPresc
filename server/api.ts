@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Router, type Request } from 'express';
+import { raw, Router, type Request } from 'express';
 import type {
   DashboardData,
   Diagnosis,
@@ -11,22 +11,21 @@ import type {
   MedicationLine,
   Medicine,
   MedicineInput,
+  Patient,
+  PatientInput,
+  PatientSummary,
   Prescription,
   PrescriptionInput,
   PrescriptionSummary,
+  ScannedPrescription,
   Settings,
   TemplateAction,
 } from '../shared/types.ts';
 import { all, db, get, run, transaction } from './db.ts';
 import { dictateMedications, DictationError, type ListedMedicine } from './dictation.ts';
-
-export class HttpError extends Error {
-  status: number;
-  constructor(status: number, message: string) {
-    super(message);
-    this.status = status;
-  }
-}
+import { HttpError } from './errors.ts';
+import { createPhoneLink } from './phone.ts';
+import { MAX_SCAN_BYTES, saveScan, scanMeta, SCAN_COLUMNS, sendScan } from './scans.ts';
 
 export const api = Router();
 
@@ -306,10 +305,204 @@ api.delete('/diagnoses/:id', (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Patients (registered on the Patients page, or when their first prescription is saved)
+
+/** MR numbers are the patient id, zero-padded: 000001, 000002, ... */
+const mrNumber = (id: number) => String(id).padStart(6, '0');
+
+/** The highest patient id ever used, including deleted and merged patients. */
+const lastPatientId = () => get<{ seq: number }>(`SELECT seq FROM sqlite_sequence WHERE name = 'patients'`)?.seq ?? 0;
+
+/**
+ * Registers a patient and returns their id. They get the next MR number, or `id`'s when given (it must be
+ * above lastPatientId()). Call inside a transaction.
+ */
+function registerPatient(name: string, phone: string, id = lastPatientId() + 1): number {
+  run('INSERT INTO patients (id, mr_no, name, phone) VALUES (?, ?, ?, ?)', id, mrNumber(id), name, phone);
+  return id;
+}
+
+type UnlinkedPrescription = { id: number; patient_name: string; patient_phone: string; patient_mr_no: string };
+
+/**
+ * Puts prescriptions saved before patients were registered into patient records, one per MR number typed
+ * on them ("0001" and "1" are the same patient). A typed number becomes the patient's MR number (000001)
+ * if it has not been used; prescriptions without an MR number get a patient each. Runs on startup.
+ */
+export function registerEarlierPatients() {
+  const rows = all<UnlinkedPrescription>(
+    `SELECT id, patient_name, patient_phone, patient_mr_no FROM prescriptions
+     WHERE patient_id IS NULL ORDER BY visit_date, id`,
+  );
+  if (!rows.length) return;
+
+  const groups = new Map<string, UnlinkedPrescription[]>();
+  for (const row of rows) {
+    const typed = row.patient_mr_no.trim();
+    const key = /^\d+$/.test(typed) && Number(typed) > 0 ? `#${Number(typed)}` : typed ? `@${typed.toLowerCase()}` : `rx${row.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+
+  const firstUnused = lastPatientId() + 1;
+  const keptNumber = (key: string) => {
+    const n = key.startsWith('#') ? Number(key.slice(1)) : 0;
+    return n >= firstUnused && n <= 999_999 ? n : undefined;
+  };
+  // Kept numbers first, so that new numbers are handed out above them.
+  const entries = [...groups];
+  const ordered = [
+    ...entries.filter(([key]) => keptNumber(key) !== undefined),
+    ...entries.filter(([key]) => keptNumber(key) === undefined),
+  ];
+
+  transaction(() => {
+    for (const [key, group] of ordered) {
+      const latest = group.at(-1)!;
+      const phone = group.findLast((r) => r.patient_phone)?.patient_phone ?? '';
+      const id = registerPatient(latest.patient_name, phone, keptNumber(key));
+      for (const row of group) {
+        run('UPDATE prescriptions SET patient_id = ?, patient_mr_no = ? WHERE id = ?', id, mrNumber(id), row.id);
+      }
+    }
+  });
+}
+
+const PATIENT_SUMMARY = `
+  SELECT pt.id, pt.mr_no, pt.name, pt.phone,
+         (SELECT COUNT(*) FROM prescriptions WHERE patient_id = pt.id) AS visit_count,
+         last.visit_date AS last_visit,
+         COALESCE(last.patient_age, '') AS last_age,
+         COALESCE(last.patient_gender, '') AS last_gender
+  FROM patients pt
+  LEFT JOIN prescriptions last ON last.id = (
+    SELECT id FROM prescriptions WHERE patient_id = pt.id ORDER BY visit_date DESC, id DESC LIMIT 1
+  )`;
+
+function patientInput(body: any): PatientInput {
+  const input: PatientInput = { name: text(body?.name, 200), phone: text(body?.phone, 50) };
+  if (!input.name) throw new HttpError(400, 'Patient name is required');
+  return input;
+}
+
+function readPatient(id: number): Patient {
+  const row = get<Omit<Patient, 'prescriptions' | 'scans'>>('SELECT * FROM patients WHERE id = ?', id);
+  if (!row) throw new HttpError(404, 'Patient not found');
+  const prescriptions = all<PrescriptionSummary>(
+    `${PRESCRIPTION_SUMMARY} WHERE p.patient_id = ? ORDER BY p.visit_date DESC, p.id DESC`,
+    id,
+  );
+  // Newest first; the pages of one prescription stay in the order they were scanned.
+  const scans = all<ScannedPrescription>(
+    `SELECT ${SCAN_COLUMNS} FROM scanned_prescriptions WHERE patient_id = ? ORDER BY document_date DESC, id`,
+    id,
+  );
+  return { ...row, prescriptions, scans };
+}
+
+api.get('/patients', (req, res) => {
+  const q = text(req.query.q, 100);
+  const limit = Math.min(Math.max(Number(req.query.limit) || 200, 1), 1000);
+  // Most recently seen (or registered) first.
+  res.json(
+    all<PatientSummary>(
+      `${PATIENT_SUMMARY}
+       WHERE ?1 = '' OR pt.name LIKE ?2 ESCAPE '\\' OR pt.phone LIKE ?2 ESCAPE '\\' OR pt.mr_no LIKE ?2 ESCAPE '\\'
+       ORDER BY COALESCE(last.visit_date, substr(pt.created_at, 1, 10)) DESC, pt.id DESC
+       LIMIT ?3`,
+      q,
+      likePattern(q),
+      limit,
+    ),
+  );
+});
+
+api.get('/patients/:id', (req, res) => {
+  res.json(readPatient(idParam(req)));
+});
+
+api.post('/patients', (req, res) => {
+  const { name, phone } = patientInput(req.body);
+  const id = transaction(() => registerPatient(name, phone));
+  res.status(201).json(readPatient(id));
+});
+
+api.put('/patients/:id', (req, res) => {
+  // Saved prescriptions keep the name and phone they were issued with.
+  const { name, phone } = patientInput(req.body);
+  const id = idParam(req);
+  const { changes } = run(
+    `UPDATE patients SET name = ?, phone = ?, updated_at = datetime('now', 'localtime') WHERE id = ?`,
+    name,
+    phone,
+    id,
+  );
+  if (!changes) throw new HttpError(404, 'Patient not found');
+  res.json(readPatient(id));
+});
+
+api.post('/patients/:id/merge', (req, res) => {
+  // For a patient registered twice: the duplicate's prescriptions move to this record (and its MR number),
+  // and the duplicate's MR number is retired.
+  const target = get<{ id: number; mr_no: string }>('SELECT id, mr_no FROM patients WHERE id = ?', idParam(req));
+  if (!target) throw new HttpError(404, 'Patient not found');
+  const duplicateId = Number(req.body?.duplicate_id);
+  const duplicate = Number.isInteger(duplicateId) ? get<{ id: number; phone: string }>('SELECT id, phone FROM patients WHERE id = ?', duplicateId) : undefined;
+  if (!duplicate) throw new HttpError(400, 'Choose the duplicate record to merge');
+  if (duplicate.id === target.id) throw new HttpError(400, 'A record cannot be merged with itself');
+  transaction(() => {
+    run('UPDATE prescriptions SET patient_id = ?, patient_mr_no = ? WHERE patient_id = ?', target.id, target.mr_no, duplicate.id);
+    run('UPDATE scanned_prescriptions SET patient_id = ? WHERE patient_id = ?', target.id, duplicate.id);
+    run(
+      `UPDATE patients SET phone = ?1, updated_at = datetime('now', 'localtime') WHERE id = ?2 AND phone = '' AND ?1 <> ''`,
+      duplicate.phone,
+      target.id,
+    );
+    run('DELETE FROM patients WHERE id = ?', duplicate.id);
+  });
+  res.json(readPatient(target.id));
+});
+
+api.delete('/patients/:id', (req, res) => {
+  // Only patients registered by mistake: anyone with a prescription or a scan keeps their record.
+  const patient = readPatient(idParam(req));
+  const n = patient.prescriptions.length + patient.scans.length;
+  if (n) {
+    throw new HttpError(409, `${patient.name} has ${n} prescription${n === 1 ? '' : 's'} on record, so they cannot be deleted`);
+  }
+  run('DELETE FROM patients WHERE id = ?', patient.id);
+  res.status(204).end();
+});
+
+// ---------------------------------------------------------------------------
+// Scanned prescriptions (photos or PDFs of paper prescriptions)
+
+// The file is the request body; date, notes and file name are query parameters.
+api.post('/patients/:id/scans', raw({ type: () => true, limit: MAX_SCAN_BYTES }), (req, res) => {
+  res.status(201).json(saveScan(idParam(req), req.body, scanMeta(req.query)));
+});
+
+api.get('/scans/:id/file', (req, res) => {
+  sendScan(res, idParam(req));
+});
+
+api.delete('/scans/:id', (req, res) => {
+  if (!run('DELETE FROM scanned_prescriptions WHERE id = ?', idParam(req)).changes) {
+    throw new HttpError(404, 'Scan not found');
+  }
+  res.status(204).end();
+});
+
+/** A link (and QR code) for scanning with a phone straight into this patient's record. */
+api.post('/patients/:id/phone-link', async (req, res) => {
+  const { id } = readPatient(idParam(req));
+  res.json(await createPhoneLink(id));
+});
+
+// ---------------------------------------------------------------------------
 // Prescriptions
 
 const PRESCRIPTION_SUMMARY = `
-  SELECT p.id, p.patient_name, p.patient_age, p.patient_gender, p.patient_phone, p.patient_mr_no,
+  SELECT p.id, p.patient_id, p.patient_name, p.patient_age, p.patient_gender, p.patient_phone, p.patient_mr_no,
          p.visit_date, p.disease_name,
          (SELECT COUNT(*) FROM prescription_medications WHERE prescription_id = p.id) AS medication_count
   FROM prescriptions p`;
@@ -318,13 +511,17 @@ type PrescriptionFields = Omit<PrescriptionInput, 'template_action'>;
 
 function prescriptionInput(body: any): PrescriptionFields {
   const visitDate = text(body?.visit_date, 10);
+  const patientId = Number(body?.patient_id);
   const diagnosisId = Number(body?.diagnosis_id);
   const input: PrescriptionFields = {
+    patient_id:
+      Number.isInteger(patientId) && patientId > 0 && get('SELECT 1 FROM patients WHERE id = ?', patientId)
+        ? patientId
+        : null,
     patient_name: text(body?.patient_name, 200),
     patient_age: text(body?.patient_age, 20),
     patient_gender: text(body?.patient_gender, 20),
     patient_phone: text(body?.patient_phone, 50),
-    patient_mr_no: text(body?.patient_mr_no, 50),
     visit_date: /^\d{4}-\d{2}-\d{2}$/.test(visitDate) ? visitDate : today(),
     diagnosis_id:
       Number.isInteger(diagnosisId) && diagnosisId > 0 && get('SELECT 1 FROM diagnoses WHERE id = ?', diagnosisId)
@@ -362,31 +559,63 @@ function syncTemplate(input: PrescriptionFields, action: TemplateAction): number
   return input.diagnosis_id;
 }
 
+type PatientDetails = Pick<Prescription, 'patient_id' | 'patient_name' | 'patient_phone'>;
+
+/**
+ * Sets the prescription's patient and returns their MR number. With no patient chosen, registers a new one.
+ * Name and phone are saved to the patient record; when editing, only if they were changed, so that
+ * correcting an old prescription does not overwrite newer details. Call inside a transaction.
+ */
+function linkPatient(input: PrescriptionFields, previous?: PatientDetails): string {
+  if (input.patient_id === null) {
+    input.patient_id = registerPatient(input.patient_name, input.patient_phone);
+  } else if (
+    !previous ||
+    previous.patient_id !== input.patient_id ||
+    previous.patient_name !== input.patient_name ||
+    previous.patient_phone !== input.patient_phone
+  ) {
+    run(
+      `UPDATE patients SET name = ?1, phone = ?2, updated_at = datetime('now', 'localtime')
+       WHERE id = ?3 AND (name IS NOT ?1 OR phone IS NOT ?2)`,
+      input.patient_name,
+      input.patient_phone,
+      input.patient_id,
+    );
+  }
+  return get<{ mr_no: string }>('SELECT mr_no FROM patients WHERE id = ?', input.patient_id)!.mr_no;
+}
+
 function writePrescription(input: PrescriptionFields, id?: number): number {
+  let previous: PatientDetails | undefined;
+  if (id !== undefined) {
+    previous = get<PatientDetails>('SELECT patient_id, patient_name, patient_phone FROM prescriptions WHERE id = ?', id);
+    if (!previous) throw new HttpError(404, 'Prescription not found');
+  }
+  const mrNo = linkPatient(input, previous);
   const values = [
-    input.patient_name, input.patient_age, input.patient_gender, input.patient_phone, input.patient_mr_no,
+    input.patient_id, input.patient_name, input.patient_age, input.patient_gender, input.patient_phone, mrNo,
     input.visit_date, input.diagnosis_id, input.disease_name, input.condition, input.lab_conclusion,
     input.advice_en, input.advice_ur, input.follow_up,
   ];
   if (id === undefined) {
     id = run(
-      `INSERT INTO prescriptions (patient_name, patient_age, patient_gender, patient_phone, patient_mr_no,
+      `INSERT INTO prescriptions (patient_id, patient_name, patient_age, patient_gender, patient_phone, patient_mr_no,
                                   visit_date, diagnosis_id, disease_name, condition, lab_conclusion,
                                   advice_en, advice_ur, follow_up)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ...values,
     ).lastInsertRowid;
   } else {
-    const { changes } = run(
+    run(
       `UPDATE prescriptions
-       SET patient_name = ?, patient_age = ?, patient_gender = ?, patient_phone = ?, patient_mr_no = ?,
+       SET patient_id = ?, patient_name = ?, patient_age = ?, patient_gender = ?, patient_phone = ?, patient_mr_no = ?,
            visit_date = ?, diagnosis_id = ?, disease_name = ?, condition = ?, lab_conclusion = ?,
            advice_en = ?, advice_ur = ?, follow_up = ?, updated_at = datetime('now', 'localtime')
        WHERE id = ?`,
       ...values,
       id,
     );
-    if (!changes) throw new HttpError(404, 'Prescription not found');
   }
   writeLines('prescription_medications', id, input.medications);
   return id;

@@ -1,24 +1,37 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { ClipboardList, Link2Off, Pill, Save, Stethoscope, User } from 'lucide-react';
-import type { Diagnosis, DiagnosisSummary, Prescription, PrescriptionInput, TemplateAction } from '../../shared/types.ts';
+import type {
+  Diagnosis,
+  DiagnosisSummary,
+  Patient,
+  PatientSummary,
+  Prescription,
+  PrescriptionInput,
+  TemplateAction,
+} from '../../shared/types.ts';
 import { api } from '../api';
 import { AdviceFields, ClinicalFields } from '../components/ClinicalFields';
 import { DiagnosisPicker } from '../components/DiagnosisPicker';
 import { cx, Field, TextInput } from '../components/fields';
 import { MedicationEditor, toEditable, toLines, type EditableLine } from '../components/MedicationEditor';
+import { PatientNameInput } from '../components/PatientNameInput';
+import { SamePatientModal } from '../components/SamePatientModal';
 import { useToast } from '../components/Toast';
 import { FOLLOW_UPS } from '../lib/dosage';
 import { rxNumber, todayISO } from '../lib/format';
 import { useSaveShortcut, useUnsavedChanges } from '../lib/hooks';
 import { useMedicines } from '../lib/medicines';
+import { registeredWithName } from '../lib/patients';
 import { ErrorState, Loading } from './states';
 
-type Details = Omit<PrescriptionInput, 'medications' | 'template_action'>;
+/** The form's fields. `patient_mr_no` is display only: the server sets it from the patient record. */
+type Details = Omit<PrescriptionInput, 'medications' | 'template_action'> & { patient_mr_no: string };
 
 const GENDERS = ['Male', 'Female', 'Other'];
 
 const emptyDetails = (): Details => ({
+  patient_id: null,
   patient_name: '',
   patient_age: '',
   patient_gender: '',
@@ -35,6 +48,7 @@ const emptyDetails = (): Details => ({
 });
 
 const detailsOf = (rx: Prescription): Details => ({
+  patient_id: rx.patient_id,
   patient_name: rx.patient_name,
   patient_age: rx.patient_age,
   patient_gender: rx.patient_gender,
@@ -50,9 +64,16 @@ const detailsOf = (rx: Prescription): Details => ({
   follow_up: rx.follow_up,
 });
 
+const patientDetails = (p: Patient | PatientSummary) => ({
+  patient_id: p.id,
+  patient_mr_no: p.mr_no,
+  patient_name: p.name,
+  patient_phone: p.phone,
+});
+
 /**
- * New prescription, edit (/prescriptions/:id/edit), start from a diagnosis (?diagnosis=ID)
- * or repeat an earlier prescription for a follow-up visit (?from=ID).
+ * New prescription, edit (/prescriptions/:id/edit), start for a registered patient (?patient=ID) and/or
+ * from a diagnosis (?diagnosis=ID), or repeat an earlier prescription for a follow-up visit (?from=ID).
  */
 export default function PrescriptionEdit() {
   const { id } = useParams();
@@ -60,6 +81,7 @@ export default function PrescriptionEdit() {
   const [search] = useSearchParams();
   const copyFrom = search.get('from');
   const diagnosisParam = search.get('diagnosis');
+  const patientParam = search.get('patient');
   const navigate = useNavigate();
   const toast = useToast();
   const { reload: reloadMedicines } = useMedicines();
@@ -71,6 +93,8 @@ export default function PrescriptionEdit() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  /** Registered patients with the same name as a new patient being saved, while asking which one it is. */
+  const [sameName, setSameName] = useState<PatientSummary[] | null>(null);
   const [dirty, setDirty] = useState(false);
   const allowLeave = useUnsavedChanges(dirty);
 
@@ -110,12 +134,28 @@ export default function PrescriptionEdit() {
           setLines(toEditable(rx.medications));
         } else if (copyFrom) {
           const rx = await api.prescriptions.get(Number(copyFrom));
+          // The patient's current name and phone, which may have changed since that visit.
+          const patient = await api.patients.get(rx.patient_id);
           if (cancelled) return;
-          setDetails({ ...detailsOf(rx), visit_date: todayISO(), follow_up: '' });
+          setDetails({ ...detailsOf(rx), ...patientDetails(patient), visit_date: todayISO(), follow_up: '' });
           setLines(toEditable(rx.medications));
-        } else if (diagnosisParam) {
-          const d = await api.diagnoses.get(Number(diagnosisParam));
-          if (!cancelled) applyDiagnosis(d);
+        } else {
+          if (diagnosisParam) {
+            const d = await api.diagnoses.get(Number(diagnosisParam));
+            if (!cancelled) applyDiagnosis(d);
+          }
+          if (patientParam) {
+            const p = await api.patients.get(Number(patientParam));
+            const lastVisit = p.prescriptions[0];
+            if (!cancelled) {
+              setDetails((current) => ({
+                ...current,
+                ...patientDetails(p),
+                patient_age: lastVisit?.patient_age ?? '',
+                patient_gender: lastVisit?.patient_gender ?? '',
+              }));
+            }
+          }
         }
       } catch (err) {
         if (!cancelled) setLoadError((err as Error).message);
@@ -126,7 +166,14 @@ export default function PrescriptionEdit() {
     return () => {
       cancelled = true;
     };
-  }, [editingId, copyFrom, diagnosisParam]);
+  }, [editingId, copyFrom, diagnosisParam, patientParam]);
+
+  const pickPatient = (p: PatientSummary) =>
+    update({
+      ...patientDetails(p),
+      patient_age: p.last_age || details.patient_age,
+      patient_gender: p.last_gender || details.patient_gender,
+    });
 
   const chooseDiagnosis = async (summary: DiagnosisSummary) => {
     const hasContent = lines.length > 0 || details.condition.trim() || details.lab_conclusion.trim();
@@ -142,7 +189,7 @@ export default function PrescriptionEdit() {
   };
 
   const save = async () => {
-    if (saving) return;
+    if (saving || sameName) return;
     if (!details.patient_name.trim()) {
       toast('Enter the patient name before saving', 'error');
       document.getElementById('patient_name')?.focus();
@@ -152,9 +199,35 @@ export default function PrescriptionEdit() {
     if (missingDose.length && !window.confirm(`No dosage entered for ${missingDose.map((l) => l.brand_name).join(', ')}. Save anyway?`)) {
       return;
     }
+    if (!details.patient_id) {
+      // Saving would register a new patient: ask first if someone with this name is already registered.
+      setSaving(true);
+      const matches = await registeredWithName(details.patient_name);
+      setSaving(false);
+      if (matches.length) {
+        setSameName(matches);
+        return;
+      }
+    }
+    await submit(details);
+  };
+  useSaveShortcut(() => void save());
+
+  const chooseRegisteredPatient = (p: PatientSummary) => {
+    const values: Details = {
+      ...details,
+      ...patientDetails(p),
+      patient_phone: details.patient_phone.trim() || p.phone,
+    };
+    setDetails(values);
+    setSameName(null);
+    void submit(values);
+  };
+
+  const submit = async (values: Details) => {
     setSaving(true);
     try {
-      const input: PrescriptionInput = { ...details, medications: toLines(lines), template_action: templateAction };
+      const input: PrescriptionInput = { ...values, medications: toLines(lines), template_action: templateAction };
       const saved = editingId ? await api.prescriptions.update(editingId, input) : await api.prescriptions.create(input);
       void reloadMedicines(); // usage counts and "last used dose" changed
       allowLeave();
@@ -165,7 +238,6 @@ export default function PrescriptionEdit() {
       setSaving(false);
     }
   };
-  useSaveShortcut(() => void save());
 
   if (loading) return <Loading />;
   if (loadError) return <ErrorState message={loadError} />;
@@ -195,15 +267,29 @@ export default function PrescriptionEdit() {
         <h2 className="card-title">
           <User size={18} /> Patient
         </h2>
+        {details.patient_id && (
+          <div className="linked-template">
+            Registered patient, MR # <strong>{details.patient_mr_no}</strong>. Name and phone changes are saved to
+            their record.
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => update({ patient_id: null, patient_mr_no: '' })}
+              title="Save this prescription for a new patient instead"
+            >
+              <Link2Off size={14} /> Not this patient
+            </button>
+          </div>
+        )}
         <div className="form-grid cols-6">
           <Field label="Patient name" required className="span-3">
-            <TextInput
+            <PatientNameInput
               id="patient_name"
               autoFocus={!editingId}
               value={details.patient_name}
               onValue={(v) => update({ patient_name: v })}
-              voice="replace"
-              placeholder="Full name"
+              suggest={!details.patient_id}
+              onPick={pickPatient}
             />
           </Field>
           <Field label="Age" className="span-1">
@@ -228,8 +314,8 @@ export default function PrescriptionEdit() {
           <Field label="Phone" className="span-2">
             <TextInput value={details.patient_phone} onValue={(v) => update({ patient_phone: v })} placeholder="03xx-xxxxxxx" inputMode="tel" />
           </Field>
-          <Field label="MR / file no." className="span-2">
-            <TextInput value={details.patient_mr_no} onValue={(v) => update({ patient_mr_no: v })} />
+          <Field label="MR #" className="span-2">
+            <input className="input" value={details.patient_mr_no} placeholder="New — assigned on save" readOnly tabIndex={-1} />
           </Field>
           <Field label="Visit date" className="span-2">
             <input
@@ -332,6 +418,19 @@ export default function PrescriptionEdit() {
           </button>
         </div>
       </div>
+
+      {sameName && (
+        <SamePatientModal
+          name={details.patient_name}
+          matches={sameName}
+          onUse={chooseRegisteredPatient}
+          onRegisterNew={() => {
+            setSameName(null);
+            void submit(details);
+          }}
+          onClose={() => setSameName(null)}
+        />
+      )}
     </div>
   );
 }

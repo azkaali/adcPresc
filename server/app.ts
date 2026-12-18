@@ -1,19 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { type ErrorRequestHandler } from 'express';
-import { api, HttpError } from './api.ts';
+import express from 'express';
+import { api, registerEarlierPatients } from './api.ts';
+import { handleErrors } from './errors.ts';
 import { seed } from './seed.ts';
 
 const DIST_DIR = path.join(import.meta.dirname, '..', 'dist');
 
-const handleErrors: ErrorRequestHandler = (err, _req, res, _next) => {
-  const status = err instanceof HttpError ? err.status : err?.type === 'entity.parse.failed' ? 400 : 500;
-  if (status === 500) console.error(err);
-  res.status(status).json({ error: status === 500 ? 'Something went wrong on the server' : err.message });
-};
-
 export function createApp() {
   seed();
+  registerEarlierPatients();
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));

@@ -49,6 +49,9 @@ export default function PrescriptionView() {
           <h1>
             {rx.patient_name} <span className="muted">· {rxNumber(rx.id)}</span>
           </h1>
+          <p className="muted">
+            MR # {rx.patient_mr_no} · <Link to={`/patients/${rx.patient_id}`}>All prescriptions of this patient</Link>
+          </p>
         </div>
         <div className="page-actions">
           <button type="button" className="btn btn-danger-ghost" onClick={remove}>

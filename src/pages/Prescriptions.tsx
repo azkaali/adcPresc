@@ -85,7 +85,11 @@ export default function Prescriptions() {
                     <Link to={`/prescriptions/${r.id}`} onClick={(e) => e.stopPropagation()}>
                       <strong>{r.patient_name}</strong>
                     </Link>
-                    {r.patient_mr_no && <div className="muted small">MR {r.patient_mr_no}</div>}
+                    <div className="small">
+                      <Link to={`/patients/${r.patient_id}`} className="muted" onClick={(e) => e.stopPropagation()} title="All prescriptions of this patient">
+                        MR # {r.patient_mr_no}
+                      </Link>
+                    </div>
                   </td>
                   <td className="nowrap">{ageGender(r.patient_age, r.patient_gender) || '—'}</td>
                   <td className="nowrap">{r.patient_phone || '—'}</td>

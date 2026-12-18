@@ -1,12 +1,23 @@
 import { Fragment, type ReactNode } from 'react';
-import { createBrowserRouter, Link, NavLink, Outlet, RouterProvider, ScrollRestoration, useLocation } from 'react-router';
-import { FilePlus2, FileText, LayoutDashboard, Pill, Settings as SettingsIcon, Stethoscope } from 'lucide-react';
+import {
+  createBrowserRouter,
+  Link,
+  NavLink,
+  Outlet,
+  RouterProvider,
+  ScrollRestoration,
+  useLocation,
+  useRouteError,
+} from 'react-router';
+import { AlertTriangle, FilePlus2, FileText, LayoutDashboard, Pill, Settings as SettingsIcon, Stethoscope, Users } from 'lucide-react';
 import { ToastProvider } from './components/Toast';
 import { MedicinesProvider } from './lib/medicines';
 import Dashboard from './pages/Dashboard';
 import Diagnoses from './pages/Diagnoses';
 import DiagnosisEdit from './pages/DiagnosisEdit';
 import Medicines from './pages/Medicines';
+import Patients from './pages/Patients';
+import PatientView from './pages/PatientView';
 import PrescriptionEdit from './pages/PrescriptionEdit';
 import Prescriptions from './pages/Prescriptions';
 import PrescriptionView from './pages/PrescriptionView';
@@ -16,6 +27,7 @@ import { EmptyState } from './pages/states';
 const NAV = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/prescriptions', label: 'Prescriptions', icon: FileText, end: false },
+  { to: '/patients', label: 'Patients', icon: Users, end: false },
   { to: '/diagnoses', label: 'Diagnoses', icon: Stethoscope, end: false },
   { to: '/medicines', label: 'Medicines', icon: Pill, end: false },
   { to: '/settings', label: 'Settings', icon: SettingsIcon, end: false },
@@ -68,21 +80,46 @@ function NotFound() {
   );
 }
 
+/** Shown instead of a page that crashed, inside the normal layout so the menu still works. */
+function PageError() {
+  const error = useRouteError();
+  console.error(error);
+  return (
+    <EmptyState icon={<AlertTriangle size={28} />} title="This page could not be shown">
+      <p className="muted">
+        Reload the page. If the app was just updated, close its window and run start.bat again so that the new version
+        is running.
+      </p>
+      <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
+        Reload
+      </button>
+      {error instanceof Error && <code className="muted small break-all">{error.message}</code>}
+    </EmptyState>
+  );
+}
+
 const router = createBrowserRouter([
   {
     element: <Layout />,
     children: [
-      { index: true, element: <Dashboard /> },
-      { path: 'prescriptions', element: <Prescriptions /> },
-      { path: 'prescriptions/new', element: <Fresh><PrescriptionEdit /></Fresh> },
-      { path: 'prescriptions/:id', element: <PrescriptionView /> },
-      { path: 'prescriptions/:id/edit', element: <Fresh><PrescriptionEdit /></Fresh> },
-      { path: 'diagnoses', element: <Diagnoses /> },
-      { path: 'diagnoses/new', element: <Fresh><DiagnosisEdit /></Fresh> },
-      { path: 'diagnoses/:id', element: <Fresh><DiagnosisEdit /></Fresh> },
-      { path: 'medicines', element: <Medicines /> },
-      { path: 'settings', element: <Settings /> },
-      { path: '*', element: <NotFound /> },
+      {
+        errorElement: <PageError />,
+        children: [
+          { index: true, element: <Dashboard /> },
+          { path: 'prescriptions', element: <Prescriptions /> },
+          { path: 'prescriptions/new', element: <Fresh><PrescriptionEdit /></Fresh> },
+          { path: 'prescriptions/:id', element: <PrescriptionView /> },
+          { path: 'prescriptions/:id/edit', element: <Fresh><PrescriptionEdit /></Fresh> },
+          { path: 'patients', element: <Patients /> },
+          { path: 'patients/:id', element: <PatientView /> },
+          { path: 'diagnoses', element: <Diagnoses /> },
+          { path: 'diagnoses/new', element: <Fresh><DiagnosisEdit /></Fresh> },
+          { path: 'diagnoses/:id', element: <Fresh><DiagnosisEdit /></Fresh> },
+          { path: 'medicines', element: <Medicines /> },
+          { path: 'settings', element: <Settings /> },
+          { path: '*', element: <NotFound /> },
+        ],
+      },
     ],
   },
 ]);

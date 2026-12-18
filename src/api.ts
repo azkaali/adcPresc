@@ -6,19 +6,26 @@ import type {
   MedicationLine,
   Medicine,
   MedicineInput,
+  Patient,
+  PatientInput,
+  PatientSummary,
+  PhoneLink,
   Prescription,
   PrescriptionInput,
   PrescriptionSummary,
+  ScannedPrescription,
   Settings,
 } from '../shared/types.ts';
 
+/** Sends `body` as JSON, or as-is when it is a file (Blob). */
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const file = body instanceof Blob ? body : null;
   let res: Response;
   try {
     res = await fetch(`/api${url}`, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined ? undefined : { 'Content-Type': file ? file.type || 'application/octet-stream' : 'application/json' },
+      body: body === undefined ? undefined : (file ?? JSON.stringify(body)),
     });
   } catch {
     throw new Error('Cannot reach the server. Make sure the app is running.');
@@ -44,6 +51,24 @@ export const api = {
     create: (input: DiagnosisInput) => request<Diagnosis>('POST', '/diagnoses', input),
     update: (id: number, input: DiagnosisInput) => request<Diagnosis>('PUT', `/diagnoses/${id}`, input),
     remove: (id: number) => request<null>('DELETE', `/diagnoses/${id}`),
+  },
+
+  patients: {
+    list: (q = '', limit = 200) => request<PatientSummary[]>('GET', `/patients?q=${encodeURIComponent(q)}&limit=${limit}`),
+    get: (id: number) => request<Patient>('GET', `/patients/${id}`),
+    create: (input: PatientInput) => request<Patient>('POST', '/patients', input),
+    update: (id: number, input: PatientInput) => request<Patient>('PUT', `/patients/${id}`, input),
+    remove: (id: number) => request<null>('DELETE', `/patients/${id}`),
+    /** Moves the duplicate's prescriptions into patient `id` and retires the duplicate's MR #. */
+    merge: (id: number, duplicateId: number) => request<Patient>('POST', `/patients/${id}/merge`, { duplicate_id: duplicateId }),
+    phoneLink: (id: number) => request<PhoneLink>('POST', `/patients/${id}/phone-link`, {}),
+  },
+
+  scans: {
+    upload: (patientId: number, file: Blob, meta: Pick<ScannedPrescription, 'document_date' | 'notes' | 'file_name'>) =>
+      request<ScannedPrescription>('POST', `/patients/${patientId}/scans?${new URLSearchParams(meta)}`, file),
+    remove: (id: number) => request<null>('DELETE', `/scans/${id}`),
+    fileUrl: (id: number) => `/api/scans/${id}/file`,
   },
 
   prescriptions: {

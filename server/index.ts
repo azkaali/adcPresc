@@ -10,8 +10,9 @@ const shouldOpen = process.argv.includes('--open');
 createApp().listen(port, host, (err) => {
   if (err) {
     if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE') {
+      // Not opening the browser: the pages were just rebuilt, and an older server may not match them.
       console.log(`Port ${port} is already in use - the app is probably already running at ${url}`);
-      if (shouldOpen) openBrowser();
+      console.log('To run this version, close the other copy of the app first, then start it again.');
     } else {
       console.error(err);
     }

@@ -465,6 +465,15 @@ textarea.input {
 .input::placeholder {
   color: #9aa6b2;
 }
+.input[readonly] {
+  background: var(--bg);
+  color: var(--text-2);
+  cursor: default;
+}
+.input[readonly]:focus {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
 select.input {
   padding-right: 6px;
   cursor: pointer;
@@ -779,6 +788,11 @@ mark {
 }
 .combo-option.active {
   background: var(--primary-soft);
+}
+.combo-heading {
+  padding: 4px 10px 6px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .quick-picks,
@@ -1286,6 +1300,218 @@ mark {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 4px;
+}
+.modal-wide {
+  width: min(1000px, 100%);
+}
+
+/* ------------------------------------------------------ scanned prescriptions */
+
+.card-flush > .card-head {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.card-empty {
+  margin: 0;
+  padding: 14px 16px;
+}
+.scan-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.scan-thumb {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.scan-thumb:hover,
+.scan-thumb:focus-visible {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-ring);
+  outline: none;
+}
+.scan-thumb-image {
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  object-fit: cover;
+  object-position: top;
+}
+.scan-pdf {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.scan-thumb-date {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.scan-view {
+  display: grid;
+  place-items: center;
+  max-height: 70vh;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.scan-view img {
+  max-width: 100%;
+  height: auto;
+}
+.scan-view iframe {
+  width: 100%;
+  height: 70vh;
+  border: 0;
+}
+.scan-view-bar,
+.scan-view-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.scan-view-bar {
+  justify-content: space-between;
+}
+
+.phone-scan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 20px;
+}
+.qr-code {
+  width: 200px;
+  height: 200px;
+  flex: none;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+.steps {
+  flex: 1;
+  min-width: 220px;
+  margin: 0;
+  padding-left: 20px;
+}
+.steps li + li {
+  margin-top: 6px;
+}
+.break-all {
+  word-break: break-all;
+}
+.received {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+}
+.scan-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.scan-strip-item {
+  width: 48px;
+  height: 64px;
+  border-radius: 5px;
+  background: #fff;
+  object-fit: cover;
+}
+details summary {
+  cursor: pointer;
+}
+details[open] summary {
+  margin-bottom: 4px;
+}
+
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 22px 16px;
+  border: 2px dashed var(--border-strong);
+  border-radius: 12px;
+  color: var(--text-2);
+  text-align: center;
+  cursor: pointer;
+}
+.drop-zone:hover,
+.drop-zone.dragging {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+.drop-zone > svg {
+  color: var(--primary);
+}
+.scan-files {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.scan-files li {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 4px 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.scan-files img {
+  width: 40px;
+  height: 40px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+.scan-files svg:first-child {
+  justify-self: center;
+}
+
+.form-warning {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fff8e6;
+  border: 1px solid #f1dca4;
+}
+.form-warning > p {
+  margin: 0 0 6px;
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.stack > p {
+  margin: 0;
 }
 
 /* ---------------------------------------------------- printed prescription */
